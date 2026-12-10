@@ -211,3 +211,55 @@ KVQuant → Quest
 - **只读 3 篇**：RingAttention → KVQuant → Quest
 - **只读 5 篇**：再加 Infini-attention → YOCO
 - **跟上最新前沿**：关注 DeepSeek MLA / FlashMLA 方向（架构级KV压缩）
+
+---
+
+## 四、工业落地对照（vLLM / SGLang，2026 年中）
+
+> 本节回答"论文里的方案哪些真正进了主流推理框架"。核心结论：**多数论文的"思想"已工程化落地，但原论文的完整算法多数并非原样实现**。尤其 2026 年的长上下文主流能力，大多以"按模型 Day-0 适配的通用后端"形式存在，而非某篇论文的直接实现。
+
+### 4.1 已深度集成（框架默认 / 生产级）
+
+| 论文方案 | vLLM | SGLang | 落地形式 |
+|:---|:---:|:---:|:---|
+| **FlashAttention 1/2/3/4** | ✅ 核心后端（可选 2/3/4） | ✅ 核心后端 | 注意力计算底座 |
+| **Blockwise Attention / BPT** | ✅ | ✅ | 块级计算思想已被 FlashAttention/FlashInfer 吸收 |
+| **PagedAttention** | ✅ 原创 | ✅ paged attention | KV 分页管理 |
+| **MLA / FlashMLA**（DeepSeek-V2/V3） | ✅ 专用 backend | ✅ 专用 kernel | 多头潜在注意力 |
+| **Prefix Caching（Prompt Cache 思想）** | ✅ Automatic Prefix Caching | ✅ **RadixAttention** | 前缀 / 系统提示复用 |
+| **Chunked Prefill + Continuous Batching** | ✅ | ✅ | 调度层标配 |
+| **FP8 KV Cache**（KVQuant 的简化落地） | ✅ `--kv-cache-dtype fp8` | ✅ `--kv-cache-dtype fp8_e4m3` | 仅做到 FP8，非原论文 3-bit |
+| **MInference 稀疏注意力** | ✅ 已合并 kernel | ✅ 已合并 kernel | 2025.04 官方合并 |
+
+### 4.2 补充主流能力（2026 新增 / 易被忽略）
+
+这类能力多不是"章节论文的完整实现"，而是新范式或 Day-0 模型后端：
+
+| 能力 | vLLM | SGLang | 最接近的章节论文 |
+|:---|:---:|:---:|:---|
+| **FlashAttention 4 (FA4)** | ✅ head_size 512、Gemma 4 等，Composite backend 自动选 FA4 | ✅ 部分 | FlashAttention 系的延伸 |
+| **FlexAttention 后端** | ✅ 支持 block mask / 自定义 mask_mod，**全 mask 的 KV block 不加载** | 走 FA / 自定义 | 通用可编程注意力，研究方案的落地底座 |
+| **滑动窗口注意力 (SWA) + 混合局部/全局** | ✅ Day-0（如 Amazon Ergo 3:1 SWA-512/全局，1M KV 缩 4×） | ✅ Day-0 | 局部窗口 / Streaming 类 |
+| **混合线性注意力 (GDN / Mamba / KDA)** | ✅ 混合模型支持（如 Qwen3-Next：36 层 GDN + 12 层全注意力） | ✅ 专门 GDN backend + Mamba radix cache | **Infini-attention、LightningAttention** |
+| **块稀疏注意力（lightning indexer / DSA / NSA 类）** | ✅ MiniMax M3 block-sparse GQA 专用 backend | ✅ DeepSeek-V4 稀疏 prefill / 非分页 indexer | **Quest、NSA**（查询感知选 top-k block 的工业版） |
+| **FlashMLA 稀疏 prefill** | ✅（MLA） | ✅ DeepSeek-V4 默认开启 | MLA + 稀疏结合 |
+| **分层 KV 卸载 / Agentic 缓存** | ✅ 与 **Mooncake** 集成 | ✅ **HiCache**（GPU/Host/存储三级，默认支持 SWA/Mamba 混合模型） | **InfiniGen、InstInfer**（存储卸载） |
+| **上下文并行 (DCP / Ring Attention)** | ✅ Decode CP（MLA & GQA 均支持），prefill CP 实验性 | ✅ 有对应 CP 能力 | **RingAttention** |
+| **KV cache 低比特量化（turboquant）** | ⚠️ 实验性（key FP8 + value 低比特） | ⚠️ 部分 | **KVQuant**（未做逐通道/Pre-RoPE/非均匀） |
+
+### 4.3 基本未集成（需改模型架构或独立系统）
+
+| 论文方案 | 原因 |
+|:---|:---|
+| **Infini-attention（原版）** | 改了注意力结构、需训练，推理框架无该模型实现（其"线性注意力记忆"思想由混合线性注意力承接） |
+| **YOCO / CLA / HOMER** | 架构级改动，只能随具体模型支持，无通用机制 |
+| **Star Attention** | NVIDIA 独立仓库实现，未进主路径 |
+| **HyperAttention / Landmark Attention / Streaming Attention** | 无主流后端集成 |
+| **RetrievalAttention / RAGCache** | 属检索增强系统，独立于推理引擎 |
+| **StreamingLLM（attention sinks）** | 无原生通用支持，仅个别模型内实现 |
+
+### 4.4 一句话总结
+
+> 进入 vLLM / SGLang **主流生产路径**的是：**FlashAttention 系（含 FA4）、PagedAttention、MLA/FlashMLA、Prefix Caching（RadixAttention）、FP8 KV Cache、MInference、Chunked Prefill、上下文并行(DCP)，以及 2026 最主流的"滑动窗口 + 混合线性注意力(GDN/Mamba/KDA)"与"lightning indexer / DSA 类块稀疏"，配套分层 KV 卸载（HiCache/Mooncake）**。其余论文多停留在"思想被借鉴"或"独立原型"阶段。
+
+参考来源：[vLLM Attention Backends](https://docs.vllm.ai/en/latest/design/attention_backends/)、[vLLM Quantized KV Cache](https://docs.vllm.ai/en/stable/features/quantization/quantized_kvcache/)、[vLLM Context Parallel](https://docs.vllm.ai/en/latest/serving/context_parallel_deployment/)、[SGLang Attention Backend](https://docs.sglang.io/docs/advanced_features/attention_backend)、[SGLang HiCache](https://docs.sglang.com.cn/advanced_features/hicache_best_practices.html)
